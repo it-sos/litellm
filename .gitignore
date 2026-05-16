@@ -103,3 +103,4 @@ STABILIZATION_TODO.md
 test-config
 .graphify_detect.json
 .graphify_python
+graphify-out/
