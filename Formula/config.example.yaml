@@ -1,0 +1,36 @@
+# LiteLLM Proxy Configuration
+# Edit this file with your API keys and model definitions.
+#
+# Model list: https://docs.litellm.ai/docs/providers
+
+model_list:
+  # - model_name: gpt-4o
+  #   litellm_params:
+  #     model: openai/gpt-4o
+  #     api_key: os.environ/OPENAI_API_KEY
+
+  # - model_name: claude-sonnet-4
+  #   litellm_params:
+  #     model: anthropic/claude-sonnet-4-20250514
+  #     api_key: os.environ/ANTHROPIC_API_KEY
+
+  # - model_name: deepseek-chat
+  #   litellm_params:
+  #     model: deepseek/deepseek-chat
+  #     api_key: os.environ/DEEPSEEK_API_KEY
+
+litellm_settings:
+  request_timeout: 600
+  num_retries: 2
+  json_logs: true
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_database: true
+  forward_client_headers_to_llm_api: true
+
+router_settings:
+  routing_strategy: "simple-shuffle"
+  allowed_fails: 3
+  cooldown_time: 30

@@ -3453,6 +3453,14 @@ class Logging(LiteLLMLoggingBaseClass):
                 litellm_params={},
             )
         else:
+            # Non-blocking logging path for non-Anthropic providers (e.g. Qwen
+            # local models, anything routed via the chat/completions adapter).
+            # In this path ``result`` may be a ``ResponseCompletedEvent`` or
+            # other non-dict type that ``AnthropicResponse.model_validate``
+            # cannot handle — skip validation and return it as-is.
+            if not isinstance(result, dict):
+                return result  # type: ignore[return-value]
+
             from litellm.types.llms.anthropic import AnthropicResponse
 
             pydantic_result = AnthropicResponse.model_validate(result)

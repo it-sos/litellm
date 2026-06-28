@@ -1,9 +1,10 @@
 # LiteLLM Makefile
 # Simple Makefile for running tests and basic development tasks
 
-.PHONY: help test test-unit test-unit-llms test-unit-proxy-guardrails test-unit-proxy-core test-unit-proxy-misc \
+.PHONY: help run test test-unit test-unit-llms test-unit-proxy-guardrails test-unit-proxy-core test-unit-proxy-misc \
 	test-unit-integrations test-unit-core-utils test-unit-other test-unit-root \
 	test-proxy-unit-a test-proxy-unit-b test-integration test-unit-helm \
+	formula-install formula-configure formula-update \
 	info lint lint-dev format \
 	install-dev install-proxy-dev install-test-deps \
 	install-helm-unittest check-circular-imports check-import-safety
@@ -39,6 +40,10 @@ help:
 	@echo "  make test-proxy-unit-b  - Run proxy_unit_tests (p-z, ~28 files)"
 	@echo "  make test-integration   - Run integration tests"
 	@echo "  make test-unit-helm     - Run helm unit tests"
+	@echo "  make run               - Start LiteLLM proxy on port 4000 (set env vars to override defaults)"
+	@echo "  make formula-install         - Install Brew formula via local tap"
+	@echo "  make formula-configure      - Deploy config + env template to /opt/homebrew/etc/litellm/"
+	@echo "  make formula-update V=X.Y.Z - Update Brew formula to version X.Y.Z"
 
 UV := uv
 UV_RUN := $(UV) run --no-sync
@@ -46,6 +51,24 @@ UV_RUN := $(UV) run --no-sync
 # Show info
 info:
 	@echo "UV: $(UV)"
+
+# Run the LiteLLM proxy server
+# Reads from env vars if set, otherwise prompts for input
+run:
+	@echo "Starting LiteLLM proxy on port 4000..."; \
+	\
+	LITELLM_MASTER_KEY="$${LITELLM_MASTER_KEY:-}"; \
+	if [ -z "$$LITELLM_MASTER_KEY" ]; then \
+		printf "LITELLM_MASTER_KEY (required): "; read -r LITELLM_MASTER_KEY; \
+	fi; \
+	export LITELLM_MASTER_KEY; \
+	\
+	: $${UI_USERNAME:=admin}; \
+	: $${UI_PASSWORD:=admin}; \
+	: $${DATABASE_URL:=postgresql://localhost:5432/litellm}; \
+	export UI_USERNAME UI_PASSWORD DATABASE_URL; \
+	\
+	$(UV_RUN) litellm --config config.yaml --port 4000
 
 # Installation targets
 install-dev:
@@ -187,4 +210,61 @@ test-llm-translation-single: install-test-deps
 		-v --tb=short --maxfail=100 --timeout=300
 
 test-llm-translation-flush-vcr-cache:
+
 	$(UV_RUN) python tests/_flush_vcr_cache.py
+
+formula-install:
+	-brew tap-new --no-git $${USER}/litellm-local >/dev/null 2>&1
+	cp Formula/litellm.rb "$$(brew --repo $${USER}/litellm-local)/Formula/litellm.rb"
+	-HOMEBREW_NO_SANDBOX=1 brew install $${USER}/litellm-local/litellm 2>&1 | grep -v "dylib\|Failed to fix\|needs to be relinked\|headerpad" || true
+	@echo "==> Overlaying local source in editable mode..."
+	@BREW_PREFIX=$$(brew --prefix litellm 2>/dev/null); \
+	BREW_PY=$${BREW_PREFIX}/libexec/bin/python; \
+	if [ -n "$$BREW_PREFIX" ] && [ -x "$$BREW_PY" ]; then \
+		uv pip install --python "$$BREW_PY" -e "$(PWD)[proxy]" --no-deps 2>&1 | grep -v "already satisfied" || true; \
+		echo "✓ Local source overlaid — brew service now runs LOCAL code"; \
+	else \
+		echo "⚠ pip install -e skipped (brew venv not found) — you can run 'make formula-dev-overlay' later"; \
+	fi
+	@CONFIG_DIR="$$(brew --prefix)/etc/litellm"; \
+	if [ ! -f "$$CONFIG_DIR/config.yaml" ]; then \
+		mkdir -p "$$CONFIG_DIR"; \
+		cp Formula/config.example.yaml "$$CONFIG_DIR/config.yaml"; \
+		echo "Created default config at $$CONFIG_DIR/config.yaml"; \
+		echo "  Edit it with your API keys: vi $$CONFIG_DIR/config.yaml"; \
+	fi
+
+# Re-apply editable install overlay after brew upgrade/reinstall
+formula-dev-overlay:
+	@BREW_PREFIX=$$(brew --prefix litellm 2>/dev/null); \
+	if [ -z "$$BREW_PREFIX" ]; then \
+		echo "✗ litellm not installed via brew. Run 'make formula-install' first."; \
+		exit 1; \
+	fi; \
+	BREW_PY=$${BREW_PREFIX}/libexec/bin/python; \
+	if [ ! -x "$$BREW_PY" ]; then \
+		echo "✗ brew venv python not found at $$BREW_PY"; \
+		exit 1; \
+	fi; \
+	echo "Re-overlaying local source in editable mode..."; \
+	uv pip install --python "$$BREW_PY" -e "$(PWD)[proxy]" --no-deps 2>&1 | grep -v "already satisfied" || true; \
+	echo "✓ Done. Restart service to pick up changes:"; \
+	echo "    brew services restart litellm"
+
+formula-dev-restart:
+	brew services restart litellm
+
+formula-configure:
+	@CONFIG_DIR="$$(brew --prefix)/etc/litellm"; \
+	mkdir -p "$$CONFIG_DIR"; \
+	cp Formula/config.example.yaml "$$CONFIG_DIR/config.yaml"; \
+	echo "Config deployed to $$CONFIG_DIR/config.yaml"; \
+	echo "  Edit it: vi $$CONFIG_DIR/config.yaml"; \
+
+# Homebrew Formula management
+formula-update:
+	@if [ -n "$(V)" ]; then \
+		sh scripts/update-litellm-formula.sh "$(V)"; \
+	else \
+		sh scripts/update-litellm-formula.sh; \
+	fi
