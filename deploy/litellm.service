@@ -1,0 +1,52 @@
+# LiteLLM systemd service unit
+# Install: sudo cp litellm.service /etc/systemd/system/litellm.service
+#          sudo systemctl daemon-reload
+#          sudo systemctl enable litellm
+#          sudo systemctl start litellm
+#
+# Config:  /etc/litellm/config.yaml
+# Env:     /etc/litellm/env
+# Logs:    journalctl -u litellm -f
+
+[Unit]
+Description=LiteLLM Unified LLM API Proxy
+Documentation=https://docs.litellm.ai
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=litellm
+Group=litellm
+RuntimeDirectory=litellm
+RuntimeDirectoryMode=0755
+
+# Environment file
+EnvironmentFile=-/etc/litellm/env
+
+# Executable and arguments
+ExecStart=/usr/local/bin/litellm --config /etc/litellm/config.yaml --port 4000
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Restart behavior
+Restart=on-failure
+RestartSec=5
+RestartMode=normal
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# File descriptor limit
+LimitNOFILE=65536
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

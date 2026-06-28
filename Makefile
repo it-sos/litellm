@@ -7,7 +7,9 @@
 	formula-install formula-configure formula-update \
 	info lint lint-dev format \
 	install-dev install-proxy-dev install-test-deps \
-	install-helm-unittest check-circular-imports check-import-safety
+	install-helm-unittest check-circular-imports check-import-safety \
+	service-install service-configure service-enable service-start service-stop \
+	service-restart service-status service-logs service-uninstall service-wrapper
 
 # Default target
 help:
@@ -44,6 +46,15 @@ help:
 	@echo "  make formula-install         - Install Brew formula via local tap"
 	@echo "  make formula-configure      - Deploy config + env template to /opt/homebrew/etc/litellm/"
 	@echo "  make formula-update V=X.Y.Z - Update Brew formula to version X.Y.Z"
+	@echo "  make service-install        - Install systemd service + config (Linux)"
+	@echo "  make service-configure      - Deploy config + env template to /etc/litellm/"
+	@echo "  make service-wrapper        - Create litellm-wrapper script in /usr/local/bin"
+	@echo "  make service-enable         - systemctl enable litellm (start on boot)"
+	@echo "  make service-start          - systemctl start litellm"
+	@echo "  make service-stop           - systemctl stop litellm"
+	@echo "  make service-restart        - systemctl restart litellm"
+	@echo "  make service-status         - systemctl status litellm"
+	@echo "  make service-logs           - journalctl -u litellm -f (follow logs)"
 
 UV := uv
 UV_RUN := $(UV) run --no-sync
@@ -268,3 +279,111 @@ formula-update:
 	else \
 		sh scripts/update-litellm-formula.sh; \
 	fi
+
+# ──────────────────────────────────────────────
+# Linux systemd service management
+# ──────────────────────────────────────────────
+SERVICE_FILE ?= deploy/litellm.service
+SERVICE_DIR ?= /etc/systemd/system
+CONFIG_DIR ?= /etc/litellm
+WRAPPER_DIR ?= /usr/local/bin
+SERVICE_USER ?= litellm
+
+service-install: service-configure service-wrapper
+	@echo "==> Installing systemd service unit..."
+	@sudo install -m 644 "$(SERVICE_FILE)" "$(SERVICE_DIR)/litellm.service"
+	@sudo systemctl daemon-reload
+	@echo "✓ Service unit installed: $(SERVICE_DIR)/litellm.service"
+	@echo "  Start it:   sudo systemctl start litellm"
+	@echo "  Enable it:  sudo systemctl enable litellm"
+	@echo "  Status:     sudo systemctl status litellm"
+	@echo "  Logs:       journalctl -u litellm -f"
+
+service-configure:
+	@echo "==> Deploying config to $(CONFIG_DIR)/..."
+	@sudo install -d -m 755 "$(CONFIG_DIR)"
+	@if [ ! -f "$(CONFIG_DIR)/config.yaml" ]; then \
+		sudo cp Formula/config.example.yaml "$(CONFIG_DIR)/config.yaml"; \
+		echo "Created default config at $(CONFIG_DIR)/config.yaml"; \
+		echo "  Edit it: sudo vi $(CONFIG_DIR)/config.yaml"; \
+	else \
+		echo "  $(CONFIG_DIR)/config.yaml already exists — skipped"; \
+	fi
+	@if [ ! -f "$(CONFIG_DIR)/env" ]; then \
+		sudo sh -c 'printf "%s\n" \
+			"# LiteLLM environment variables (sourced by systemd)" \
+			"# Uncomment and fill in your values:" \
+			"# LITELLM_MASTER_KEY=sk-1234" \
+			"# DATABASE_URL=postgresql://localhost:5432/litellm" \
+			"# UI_USERNAME=admin" \
+			"# UI_PASSWORD=admin" \
+			> "$(CONFIG_DIR)/env"'; \
+		echo "Created env template at $(CONFIG_DIR)/env"; \
+		echo "  Edit it: sudo vi $(CONFIG_DIR)/env"; \
+	else \
+		echo "  $(CONFIG_DIR)/env already exists — skipped"; \
+	fi
+	@if ! id "$(SERVICE_USER)" >/dev/null 2>&1; then \
+		sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$(SERVICE_USER)"; \
+		echo "✓ Created system user: $(SERVICE_USER)"; \
+	else \
+		echo "  User $(SERVICE_USER) already exists — skipped"; \
+	fi
+	@sudo install -d -m 755 -o "$(SERVICE_USER)" -g "$(SERVICE_USER)" /var/log/litellm
+	@echo "✓ Config directory ready at $(CONFIG_DIR)/"
+
+service-wrapper:
+	@echo "==> Creating wrapper script at $(WRAPPER_DIR)/litellm-wrapper..."
+	@sudo sh -c 'cat > $(WRAPPER_DIR)/litellm-wrapper <<'"'"'WRAPPER'"'"''
+	#!/bin/bash
+	set -e
+
+	ENV_FILE="$(CONFIG_DIR)/env"
+	if [ -f "$$ENV_FILE" ]; then
+		set -a
+		source "$$ENV_FILE"
+		set +a
+	fi
+
+	exec /usr/local/bin/litellm --config $(CONFIG_DIR)/config.yaml --port 4000 "$$@"
+	WRAPPER'
+	@sudo chmod +x "$(WRAPPER_DIR)/litellm-wrapper"
+	@echo "✓ Wrapper script created: $(WRAPPER_DIR)/litellm-wrapper"
+
+service-enable:
+	@echo "==> Enabling litellm service (start on boot)..."
+	@sudo systemctl enable litellm
+	@sudo systemctl daemon-reload
+
+service-start:
+	@echo "==> Starting litellm service..."
+	@sudo systemctl start litellm
+	@sudo systemctl status litellm --no-pager
+
+service-stop:
+	@echo "==> Stopping litellm service..."
+	@sudo systemctl stop litellm
+
+service-restart:
+	@echo "==> Restarting litellm service..."
+	@sudo systemctl restart litellm
+	@sudo systemctl status litellm --no-pager
+
+service-status:
+	@sudo systemctl status litellm --no-pager --lines=20
+
+service-logs:
+	@sudo journalctl -u litellm -f -n 50
+
+service-uninstall:
+	@echo "==> Stopping and disabling litellm service..."
+	@-sudo systemctl stop litellm 2>/dev/null
+	@-sudo systemctl disable litellm 2>/dev/null
+	@echo "==> Removing service unit..."
+	@sudo rm -f "$(SERVICE_DIR)/litellm.service"
+	@sudo systemctl daemon-reload
+	@echo "  Service unit removed ($(SERVICE_DIR)/litellm.service)"
+	@echo "  Config and logs remain at:"
+	@echo "    $(CONFIG_DIR)/"
+	@echo "    /var/log/litellm/"
+	@echo "  Remove them manually: sudo rm -rf $(CONFIG_DIR) /var/log/litellm"
